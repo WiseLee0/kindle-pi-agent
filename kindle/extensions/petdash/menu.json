@@ -1,0 +1,33 @@
+{
+	"items": [
+	{
+		"name": "PI Pet",
+		"priority": 1,
+		"items": [
+		{
+			"name": "Start Pet (fullscreen)",
+			"priority": 0,
+			"action": "/mnt/us/extensions/petdash/bin/start.sh",
+			"status": false,
+			"internal": "status Starting PI Pet ..."
+		},
+		{
+			"name": "Stop Pet / Restore UI",
+			"priority": 1,
+			"action": "/mnt/us/extensions/petdash/bin/stop.sh",
+			"exitmenu": false,
+			"status": false,
+			"internal": "status Stopping PI Pet ..."
+		},
+		{
+			"name": "Refresh Once (test)",
+			"priority": 2,
+			"action": "/mnt/us/extensions/petdash/bin/run.sh",
+			"params": "once",
+			"status": false,
+			"internal": "status Fetching once ..."
+		}
+		]
+	}
+	]
+}
