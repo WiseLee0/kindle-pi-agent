@@ -71,6 +71,14 @@ WEATHER_TZ = os.environ.get("PET_TZ", "Asia/Shanghai")
 WEATHER_CACHE_SEC = 15 * 60  # 天气缓存 15 分钟
 
 # ---------------------------------------------------------------------------
+# 飞书日历 (通过 lark-cli, 需先 lark-cli auth login)
+# ---------------------------------------------------------------------------
+LARK_CLI = os.environ.get("PET_LARK_CLI", "lark-cli")
+CAL_CACHE_SEC = int(os.environ.get("PET_CAL_CACHE", str(5 * 60)))  # 日程缓存
+CAL_TIMEOUT_SEC = int(os.environ.get("PET_CAL_TIMEOUT", "20"))     # 子进程超时
+CAL_MAX_ROWS = int(os.environ.get("PET_CAL_ROWS", "2"))            # 画面展示条数
+
+# ---------------------------------------------------------------------------
 # 渲染 / 屏幕
 # ---------------------------------------------------------------------------
 # 默认分辨率(可被请求参数 ?w=&h= 覆盖，Kindle 端会用 fbink 自动上报真实尺寸)

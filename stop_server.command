@@ -19,9 +19,12 @@ if [ -z "$PID" ]; then
 	exit 0
 fi
 
+# 发 SIGTERM 后服务会先通过 /state 通告 Kindle 退出插件(哨兵值 shutdown)，
+# 确认送达或超时(服务端最多 25s; 无 Kindle 轮询时立即)后才真正退出。
 kill "$PID" 2>/dev/null
+echo "已发停止信号，等待服务通告 Kindle 退出插件…"
 i=0
-while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 5 ]; do
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 35 ]; do
 	sleep 1
 	i=$((i + 1))
 done

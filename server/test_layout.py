@@ -42,10 +42,12 @@ def mock_status():
 
 if __name__ == "__main__":
     prefix = sys.argv[1] if len(sys.argv) > 1 else "layout"
-    W, H = config.SCREEN_W, config.SCREEN_H
+    # 直接以横屏尺寸渲染(不旋转)，便于肉眼检查顶部天气区
+    W = max(config.SCREEN_W, config.SCREEN_H)
+    H = min(config.SCREEN_W, config.SCREEN_H)
     for i, desc in enumerate(LONG_DESCS):
         img = render.render(mock_status(), mock_weather(desc), W, H, 99)
-        top = img.crop((0, 0, W, int(H * 0.30)))
+        top = img.crop((0, 0, W, int(H * 0.36)))
         out = "%s_%d.png" % (prefix, i)
         top.save(out)
         print("saved", out, desc)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""用本地 hilo hub 网关(localhost:8001)的生图能力,批量生成宠物表情图。
+"""用本地网关(localhost:8001)的生图能力,批量生成宠物表情图。
 
 流程:
   1. 先生成一张基准形象 (base) —— 机器猫吉祥物

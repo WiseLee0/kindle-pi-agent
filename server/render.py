@@ -2,21 +2,24 @@
 # -*- coding: utf-8 -*-
 """把任务状态 + 天气 + 时间渲染成一张精致的墨水屏 PNG。
 
-布局(参照示意图):
-  ┌─────────────┬──────────────────────┐
-  │ 像素大时钟   │  天气卡片: 当前 + 5天 │
-  │ 日期 / 电量  │                      │
-  ├─────────────┴──────────────────────┤
-  │ </> Pi Agent任务状态                │
-  │ ┌──────────────────────────────┐   │
-  │ │ 任务名          状态   x分钟前 │   │
-  │ └──────────────────────────────┘   │
-  │   宠物(生成图)   ( 气泡台词 )       │
-  └────────────────────────────────────┘
+布局(横屏):
+  ┌──────────────────┬─────────────────────────┐
+  │ 像素大时钟        │  天气卡片: 当前 + 5天    │
+  │ 日期 / 电量       │                         │
+  ├──────────────────┴──────────┬──────────────┤
+  │ </> Pi Agent任务状态         │ ( 气泡台词 )  │
+  │ ┌─────────────────────────┐ │      ▽       │
+  │ │ 任务名           x分钟前 │ │  宠物(生成图) │
+  │ └─────────────────────────┘ │              │
+  └─────────────────────────────┴──────────────┘
+
+设备若是竖屏帧缓冲(w<h)，先按横屏排版再把画面逆时针旋转 90°:
+把 Kindle 顺时针横过来(原竖屏左侧朝上=顶部、右侧朝下=底部)看，画面是正的。
 
 宠物: 优先用 pets/ 目录里的图片(gen_pets.py 生成);缺图用内置矢量猫兜底。
 
-CLI:  python3 render.py out.png [width] [height] [battery]
+CLI:  python3 render.py out.png [width] [height] [battery] [orient]
+      orient: landscape(默认) / portrait
 """
 import os
 import sys
@@ -194,6 +197,103 @@ def draw_battery(c, x, cy, bw, bh, pct):
     inset = bh * 0.2
     fw = (bw - 2 * inset) * max(0.04, min(1.0, pct / 100.0))
     c.rect((x + inset, y + inset, x + inset + fw, y + bh - inset), fill=INK)
+
+
+def draw_cal_icon(c, x, cy, s, lw=None):
+    """小日历图标: 左边缘 x, 垂直中心 cy, 高度约 2s。返回结束 x。
+
+    lw 不传时按图标尺寸自适应线宽, 使它与旁边细体文字的重量感相近。
+    """
+    lw = lw or max(2, int(round(s * 0.13)))
+    y0, y1 = cy - s, cy + s
+    x1 = x + s * 1.78
+    c.rrect((x, y0 + s * 0.16, x1, y1), radius=s * 0.22, outline=INK, width=lw)
+    c.line([(x, y0 + s * 0.62), (x1, y0 + s * 0.62)], fill=INK, width=lw)
+    c.line([(x + s * 0.5, y0), (x + s * 0.5, y0 + s * 0.34)], fill=INK, width=lw)
+    c.line([(x1 - s * 0.5, y0), (x1 - s * 0.5, y0 + s * 0.34)], fill=INK,
+           width=lw)
+    c.rect((x + s * 0.44, y0 + s * 0.98, x + s * 0.82, y0 + s * 1.34),
+           fill=INK)
+    return x1
+
+
+def _cal_when(ev, now=None):
+    """日程时间的短标签: 今天 14:00 / 明天 09:00 / 8/5 09:00 / 全天。"""
+    now = now or time.time()
+    t = time.localtime(ev["start"])
+    today = time.localtime(now)
+    d0 = time.strftime("%Y%m%d", today)
+    d1 = time.strftime("%Y%m%d", time.localtime(now + 86400))
+    ds = time.strftime("%Y%m%d", t)
+    if ev.get("all_day"):
+        if ds == d0:
+            return "今天 全天"
+        if ds == d1:
+            return "明天 全天"
+        return "%d/%d 全天" % (t.tm_mon, t.tm_mday)
+    hm = time.strftime("%H:%M", t)
+    if ds == d0:
+        return hm if not ev.get("ongoing") else "进行中"
+    if ds == d1:
+        return "明天 " + hm
+    return "%d/%d %s" % (t.tm_mon, t.tm_mday, hm)
+
+
+def _today_events(events, now=None):
+    """只保留"今天"的日程(按开始时间当天; 跨天进行中的也算)。"""
+    if not events:
+        return events
+    now = now or time.time()
+    d0 = time.strftime("%Y%m%d", time.localtime(now))
+    out = []
+    for e in events:
+        if time.strftime("%Y%m%d", time.localtime(e["start"])) == d0 or \
+                e.get("ongoing"):
+            out.append(e)
+    return out
+
+
+def draw_agenda(c, x, cy, maxw, events, size, rows=2):
+    """今日日程(最多 rows 行): [日历图标] 时间  会议名。
+
+    图标只画在第一行, 后续行与第一行的时间列左对齐。
+    events=None 表示日程服务未接通。
+    """
+    # 图标按首行文字的「墨迹」上下边界做居中 + 等高, 而不是按字体行高
+    probe = "19:00会"
+    f = c.font(size, "zhl")
+    b = c.d.textbbox((0, 0), probe, font=f, anchor="lm")
+    ink_top, ink_bot = b[1] / SS, b[3] / SS      # 相对 anchor 基准(cy=0)
+    ink_h = ink_bot - ink_top
+    icon_s = ink_h * 0.50                        # 图标总高 ≈ 文字墨迹高
+    icon_cy = cy + (ink_top + ink_bot) / 2.0     # 与文字墨迹中心对齐
+    ix = draw_cal_icon(c, x, icon_cy, icon_s)
+    tx = ix + size * 0.60
+
+    if events is None:
+        c.text((tx, cy), "日程未连接", size, fam="zhl", fill=MUTE, anchor="lm")
+        return
+    evs = _today_events(events)[:rows]
+    if not evs:
+        c.text((tx, cy), "今天没有会议", size, fam="zhl", fill=MUTE, anchor="lm")
+        return
+
+    whens = [_cal_when(e) for e in evs]
+    tcol = max(c.tw(t, size, fam="zhl") for t in whens)
+    lh = size * 1.42
+    for i, e in enumerate(evs):
+        ly = cy + lh * i
+        c.text((tx, ly), whens[i], size, fam="zhl",
+               fill=INK if e.get("ongoing") else INK2, anchor="lm")
+        nx = tx + tcol + size * 0.55
+        avail = x + maxw - nx
+        txt = e["title"]
+        orig = len(txt)
+        while c.tw(txt, size) > avail and len(txt) > 2:
+            txt = txt[:-1]
+        if len(txt) < orig:
+            txt = txt.rstrip() + "…"
+        c.text((nx, ly), txt, size, fill=INK2, anchor="lm", ink_x=True)
 
 
 # ---------------------------------------------------------------------------
@@ -513,34 +613,233 @@ def row_title(it):
 # ---------------------------------------------------------------------------
 # 主渲染
 # ---------------------------------------------------------------------------
-def render(status, weather, w=None, h=None, battery=None):
-    w = w or config.SCREEN_W
-    h = h or config.SCREEN_H
+def render_landscape(status, weather, w, h, battery=None, events=None):
+    """横屏布局: 直接按 w×h 横屏排版(w>h), 不旋转。"""
+    c = Canvas(w, h)
+    pad = int(w * 0.034)
+    now = time.localtime()
+
+    # ============ 左上: 像素时钟 / 日期+电量 / 日程卡片 ============
+    blk = h * 0.0135
+    clock_y = int(h * 0.052)
+    draw_pixel_text(c, pad, clock_y, blk, time.strftime("%H:%M", now))
+    week = "一二三四五六日"[now.tm_wday]
+    date_y = clock_y + blk * 7 + h * 0.032
+    date_s = "%d月%d日  周%s" % (now.tm_mon, now.tm_mday, week)
+    d_size = int(h * 0.036)
+    c.text((pad, date_y), date_s, d_size, ink_x=True)
+    # 电量: 移到日期右侧(原来的空白区)
+    if battery is not None:
+        bat_cy = date_y + d_size * 0.55
+        bat_x = pad + c.tw(date_s, d_size) + w * 0.030
+        s = "%d%%" % battery
+        bw_, bh_ = w * 0.0255, h * 0.022
+        draw_battery(c, bat_x, bat_cy, bw_, bh_, battery)
+        c.text((bat_x + bw_ + w * 0.012, bat_cy), s, int(h * 0.0285),
+               fill=INK2, anchor="lm", ink_x=True)
+
+    # ============ 天气卡片(右上) ============
+    wx0, wy0 = int(w * 0.40), int(h * 0.040)
+    wx1, wy1 = w - pad, int(h * 0.322)
+    cw = wx1 - wx0
+    c.card((wx0, wy0, wx1, wy1), radius=int(h * 0.019), fill=WHITE)
+    # ============ 飞书日程卡片(原电量位置) ============
+    # ============ 飞书日程一行(原电量位置) ============
+    draw_agenda(c, pad, date_y + h * 0.036 + h * 0.041, w * 0.36 - pad,
+                events, int(h * 0.0285), rows=config.CAL_MAX_ROWS)
+    if weather:
+        days = weather.get("days", [])
+        # 当前天气
+        draw_weather_icon(c, wx0 + int(cw * 0.12), wy0 + int(h * 0.064),
+                          int(h * 0.075), weather["icon"])
+        tx = wx0 + int(cw * 0.24)
+        ts = "%d" % weather["temp"]
+        t_size, u_size = int(h * 0.063), int(h * 0.031)
+        c.text((tx, wy0 + int(h * 0.021)), ts, t_size, fam="en")
+        c.text((tx + c.tw(ts, t_size, fam="en") + w * 0.0045,
+                wy0 + int(h * 0.048)), "℃", u_size)
+        temp_r = tx + c.tw(ts, t_size, fam="en") + w * 0.0045 + c.tw("℃", u_size)
+
+        # 右侧描述块: 先按理想位置放,放不下就整体左移/缩字号/截断,绝不越出卡片
+        inner_r = wx1 - cw * 0.035          # 与分隔线同一内边距
+        dx_min = temp_r + w * 0.0135        # 与温度之间的最小间距
+        d_size, r_size = int(h * 0.037), int(h * 0.027)
+        desc = (weather.get("desc") or "").strip()
+        rng = ("%d℃ / %d℃" % (days[0]["tmin"], days[0]["tmax"])) if days else ""
+        avail = inner_r - dx_min
+        while d_size > int(h * 0.028) and c.tw(desc, d_size) > avail:
+            d_size -= 1
+        if c.tw(desc, d_size) > avail:
+            while len(desc) > 1 and c.tw(desc + "…", d_size) > avail:
+                desc = desc[:-1]
+            desc += "…"
+        blk_w = max(c.tw(desc, d_size), c.tw(rng, r_size, fam="zhl") if rng else 0)
+        dx = min(wx0 + cw * 0.60, inner_r - blk_w)
+        dx = max(dx, dx_min)
+        c.text((dx, wy0 + int(h * 0.027)), desc, d_size, ink_x=True)
+        if rng:
+            c.text((dx, wy0 + int(h * 0.077)), rng, r_size, fam="zhl",
+                   fill=INK2, ink_x=True)
+        # 分隔线 + 未来 5 天
+        sep_y = wy0 + int(h * 0.125)
+        c.line([(wx0 + cw * 0.035, sep_y), (wx1 - cw * 0.035, sep_y)],
+               fill=LINE, width=2)
+        cols = days[1:6]
+        if cols:
+            f_top = sep_y + int(h * 0.013)
+            colw = (cw - cw * 0.05) / len(cols)
+            for i, day in enumerate(cols):
+                x_left = wx0 + cw * 0.025 + colw * i
+                dcx = x_left + colw / 2
+                if i:
+                    c.line([(x_left, f_top + h * 0.008), (x_left, wy1 - h * 0.019)],
+                           fill=LINE, width=2)
+                c.text((dcx, f_top), day["label"], int(h * 0.0247),
+                       fam="zhl", cx=dcx)
+                draw_weather_icon(c, dcx, f_top + int(h * 0.064),
+                                  int(h * 0.044), day["icon"])
+                c.text((dcx, f_top + int(h * 0.104)),
+                       "%d°/%d°" % (day["tmin"], day["tmax"]),
+                       int(h * 0.022), fam="en", cx=dcx)
+    else:
+        c.text(((wx0 + wx1) / 2, (wy0 + wy1) / 2), "天气获取中…",
+               int(h * 0.035), fam="zhl", fill=MUTE, anchor="mm")
+
+    # ============ 标题: </> Pi Agent任务状态 (左下半区) ============
+    tx1 = int(w * 0.575)                 # 任务区右边界
+    title_cy = int(h * 0.398)
+    icon_end = draw_code_icon(c, pad + w * 0.003, title_cy, h * 0.0167)
+    c.text((icon_end + w * 0.0165, title_cy), "Pi Agent 任务状态",
+           int(h * 0.0393), anchor="lm")
+
+    # ============ 任务列表卡片 ============
+    tc0, tc1 = int(h * 0.442), int(h * 0.945)
+    c.card((pad, tc0, tx1, tc1), radius=int(h * 0.019), fill=WHITE)
+    rows = build_rows(status)
+    nslot = 6
+    rh = (tc1 - tc0) / float(nslot)
+    if not rows:
+        c.text(((pad + tx1) / 2, (tc0 + tc1) / 2), "暂无任务，宠物正在打盹～",
+               int(h * 0.032), fam="zhl", fill=MUTE, anchor="mm")
+    # 行内布局: [状态图标] 任务名 ............... 相对时间
+    icon_r = h * 0.0167
+    icon_cx = pad + int(w * 0.021) + icon_r
+    name_x = icon_cx + icon_r + w * 0.0135
+    time_x = tx1 - int(w * 0.0225)
+    t_size = int(h * 0.0267)
+    for i, (it, st) in enumerate(rows):
+        cy = tc0 + rh * i + rh / 2
+        if i:
+            c.line([(pad + w * 0.0165, tc0 + rh * i), (tx1 - w * 0.0165, tc0 + rh * i)],
+                   fill=LINE, width=2)
+        # 右侧: 相对时间
+        note = _ago(it.get("age_sec", 0))
+        c.text((time_x, cy), note, t_size, fam="zhl", fill=MUTE, anchor="rm")
+        # 左侧: 状态图标 + 任务名(超长截断)
+        draw_status_icon(c, icon_cx, cy, st, icon_r)
+        txt = row_title(it)
+        maxw = time_x - c.tw(note, t_size, fam="zhl") - w * 0.0315 - name_x
+        size = int(h * 0.0327)
+        orig = len(txt)
+        while c.tw(txt, size) > maxw and len(txt) > 2:
+            txt = txt[:-1]
+        if len(txt) < orig:
+            txt = txt.rstrip() + "…"
+        c.text((name_x, cy), txt, size, anchor="lm", ink_x=True)
+
+    # ============ 宠物区 (右下半区): 气泡在上, 宠物在下 ============
+    px0, px1 = int(w * 0.60), w - pad
+    mood = decide_mood(status)
+    pet_cx = (px0 + px1) // 2
+    pet_h = int(h * 0.335)
+    pet_cy = int(h * 0.778)
+    ground_y = int(h * 0.945)
+    c.ellipse((pet_cx - w * 0.124, ground_y - h * 0.015,
+               pet_cx + w * 0.124, ground_y + h * 0.017), fill=SHADOW)
+    img = load_pet_image(mood, pet_h)
+    if img is not None:
+        c.paste_center(img, pet_cx, pet_cy)
+    else:
+        draw_pet(c, pet_cx, int(h * 0.760), int(h * 0.080), mood)
+
+    # 气泡台词: 悬在宠物头顶,尾巴朝下指向宠物
+    lines = pet_lines(status, mood)
+    size = int(h * 0.0305)
+    avail = (px1 - px0) - w * 0.030
+    while size > 14 and max(c.tw(t, size) for t in lines) > avail - w * 0.030:
+        size -= 1
+    lh = size * 1.58
+    tw_max = max(c.tw(t, size) for t in lines)
+    heart_s = h * 0.0113
+    bw = tw_max + w * 0.041
+    bh = len(lines) * lh + h * 0.030 + heart_s * 2.6
+    bcx = (px0 + px1) / 2
+    bx0, bx1_ = bcx - bw / 2, bcx + bw / 2
+    by0 = int(h * 0.398)
+    by1 = by0 + bh
+    c.rrect((bx0, by0, bx1_, by1), radius=h * 0.043, outline=INK, width=3,
+            fill=WHITE)
+    # 指向下方宠物的尾巴
+    tail_len = h * 0.042
+    t_x = bcx - bw * 0.22
+    c.polygon([(t_x - w * 0.0085, by1 - 3), (t_x + w * 0.011, by1 - 3),
+               (t_x - w * 0.004, by1 + tail_len)], fill=WHITE, outline=INK,
+              width=3)
+    c.rect((t_x - w * 0.0065, by1 - 2, t_x + w * 0.009, by1 + 2), fill=WHITE)
+    ty0 = by0 + h * 0.016
+    for i, t in enumerate(lines):
+        c.text((bcx, ty0 + i * lh), t, size, cx=bcx)
+    draw_heart(c, bcx, by1 - heart_s * 1.9, heart_s)
+
+    # 场景小装饰(围绕右下宠物区)
+    draw_excite(c, pet_cx - w * 0.115, h * 0.615, w * 0.0225)
+    draw_paw(c, px0 + w * 0.022, h * 0.795, w * 0.012)
+    draw_paw(c, px0 + w * 0.050, h * 0.862, w * 0.008)
+    draw_grass(c, px0 + w * 0.022, h * 0.940, w * 0.012)
+    draw_sparkle(c, px1 - w * 0.030, h * 0.620, w * 0.0105)
+    draw_sparkle(c, px1 - w * 0.058, h * 0.655, w * 0.006)
+    draw_flower(c, px1 - w * 0.042, h * 0.912, w * 0.0105)
+    draw_grass(c, px1 - w * 0.014, h * 0.943, w * 0.0105)
+
+    # 底部更新时间(低调)
+    c.text((pad, int(h * 0.982)), "更新于 " + time.strftime("%H:%M", now),
+           int(h * 0.019), fam="zhl", fill=MUTE, anchor="lm")
+
+    return c.result()
+
+
+def render_portrait(status, weather, w, h, battery=None, events=None):
+    """竖屏布局(原版): 直接按 w×h 竖屏排版, 不旋转。"""
     c = Canvas(w, h)
     pad = int(w * 0.045)
     now = time.localtime()
 
-    # ============ 顶部左列: 像素时钟 / 日期 / 电量 ============
+    # ============ 顶部左列: 像素时钟 / 日期+电量 / 日程 ============
     blk = h * 0.0100
     clock_y = int(h * 0.036)
     draw_pixel_text(c, pad, clock_y, blk, time.strftime("%H:%M", now))
     week = "一二三四五六日"[now.tm_wday]
     date_y = clock_y + blk * 7 + h * 0.024
-    c.text((pad, date_y), "%d月%d日  周%s" % (now.tm_mon, now.tm_mday, week),
-           int(h * 0.027), ink_x=True)
+    date_s = "%d月%d日  周%s" % (now.tm_mon, now.tm_mday, week)
+    d_size = int(h * 0.027)
+    c.text((pad, date_y), date_s, d_size, ink_x=True)
     if battery is not None:
-        bat_cy = date_y + h * 0.027 + h * 0.031
-        s = "电量 %d%%" % battery
-        c.text((pad, bat_cy), s, int(h * 0.0215), fill=INK2, anchor="lm",
-               ink_x=True)
-        draw_battery(c, pad + c.tw(s, int(h * 0.0215)) + w * 0.018, bat_cy,
-                     w * 0.034, h * 0.0165, battery)
+        bat_cy = date_y + d_size * 0.55
+        bat_x = pad + c.tw(date_s, d_size) + w * 0.028
+        bw_, bh_ = w * 0.034, h * 0.0165
+        draw_battery(c, bat_x, bat_cy, bw_, bh_, battery)
+        c.text((bat_x + bw_ + w * 0.016, bat_cy), "%d%%" % battery,
+               int(h * 0.0215), fill=INK2, anchor="lm", ink_x=True)
 
     # ============ 天气卡片(右) ============
     wx0, wy0 = int(w * 0.415), int(h * 0.030)
     wx1, wy1 = w - pad, int(h * 0.242)
     cw = wx1 - wx0
     c.card((wx0, wy0, wx1, wy1), radius=int(h * 0.014), fill=WHITE)
+    # ============ 飞书日程卡片(原电量位置) ============
+    # ============ 飞书日程一行(原电量位置) ============
+    draw_agenda(c, pad, date_y + h * 0.027 + h * 0.031, w * 0.40 - pad,
+                events, int(h * 0.0215), rows=config.CAL_MAX_ROWS)
     if weather:
         days = weather.get("days", [])
         # 当前天气
@@ -706,19 +1005,88 @@ def render(status, weather, w=None, h=None, battery=None):
     return c.result()
 
 
-def render_png_bytes(status, weather, w=None, h=None, battery=None):
+def render(status, weather, w=None, h=None, battery=None,
+           orient="landscape", events=None):
+    """总入口: 按 orient 选横屏/竖屏布局, 输出始终是设备帧缓冲尺寸 w×h。
+
+    orient="landscape": 按横屏排版; 若设备是竖屏帧缓冲(w<h)，把画面
+      逆时针旋转 90° 塞回去——把 Kindle 顺时针横过来(原竖屏左侧朝上=顶部、
+      右侧朝下=底部)看，画面正好是正的。
+    orient="portrait": 按竖屏排版; 若设备是横屏帧缓冲则反向旋转适配。
+    """
+    dev_w = w or config.SCREEN_W
+    dev_h = h or config.SCREEN_H
+    if orient == "portrait":
+        out = render_portrait(status, weather, min(dev_w, dev_h),
+                              max(dev_w, dev_h), battery, events)
+        if dev_w > dev_h:
+            out = out.transpose(Image.ROTATE_270)
+        return out
+    out = render_landscape(status, weather, max(dev_w, dev_h),
+                           min(dev_w, dev_h), battery, events)
+    if dev_w < dev_h:
+        out = out.transpose(Image.ROTATE_90)
+    return out
+
+
+def render_exit_dialog(w=None, h=None, orient="landscape"):
+    """退出确认弹窗(暗点: 在 Kindle 上点击「时间」区域后显示)。
+
+    全屏图: 中央一张确认卡片，四周用浅灰波点压暗。方向适配同 render()。
+    """
+    dev_w = w or config.SCREEN_W
+    dev_h = h or config.SCREEN_H
+    if orient == "portrait":
+        lw, lh = min(dev_w, dev_h), max(dev_w, dev_h)
+    else:
+        lw, lh = max(dev_w, dev_h), min(dev_w, dev_h)
+    c = Canvas(lw, lh)
+    # 背景打暗: 稀疏网点(墨水屏友好的"半透明遮罩"感)
+    step = max(6, int(lh * 0.008))
+    for yy in range(0, lh, step):
+        for xx in range((yy // step % 2) * step // 2, lw, step):
+            c.rect((xx, yy, xx + 2, yy + 2), fill=LINE)
+    # 中央卡片
+    s = min(lw, lh)
+    cw, ch = int(s * 0.78), int(s * 0.42)
+    x0, y0 = (lw - cw) // 2, (lh - ch) // 2
+    c.card((x0 - 6, y0 - 6, x0 + cw + 6, y0 + ch + 6), radius=int(s * 0.030),
+           fill=SHADOW, outline=SHADOW, width=2)
+    c.card((x0, y0, x0 + cw, y0 + ch), radius=int(s * 0.028), fill=WHITE,
+           outline=INK, width=4)
+    cx = lw / 2
+    c.text((cx, y0 + ch * 0.10), "退出电子宠物？", int(s * 0.052), cx=cx)
+    c.text((cx, y0 + ch * 0.40), "再点一次「时间」区域 → 退出插件",
+           int(s * 0.030), fam="zhl", fill=INK2, cx=cx)
+    c.text((cx, y0 + ch * 0.58), "点屏幕其他任意位置 → 返回宠物",
+           int(s * 0.030), fam="zhl", fill=INK2, cx=cx)
+    draw_heart(c, cx, y0 + ch * 0.86, s * 0.012)
+    out = c.result()
+    if orient == "portrait":
+        if dev_w > dev_h:
+            out = out.transpose(Image.ROTATE_270)
+    elif dev_w < dev_h:
+        out = out.transpose(Image.ROTATE_90)
+    return out
+
+
+def render_png_bytes(status, weather, w=None, h=None, battery=None,
+                     orient="landscape", events=None):
     import io
     buf = io.BytesIO()
-    render(status, weather, w, h, battery).save(buf, format="PNG")
+    render(status, weather, w, h, battery, orient, events).save(buf, format="PNG")
     return buf.getvalue()
 
 
 if __name__ == "__main__":
     import pi_status
     import weather as weather_mod
+    import lark_cal
     out = sys.argv[1] if len(sys.argv) > 1 else "pet_preview.png"
     W = int(sys.argv[2]) if len(sys.argv) > 2 else config.SCREEN_W
     H = int(sys.argv[3]) if len(sys.argv) > 3 else config.SCREEN_H
     B = int(sys.argv[4]) if len(sys.argv) > 4 else 78
-    render(pi_status.get_status(), weather_mod.fetch_weather(), W, H, B).save(out)
-    print("saved", out, "%dx%d" % (W, H))
+    O = sys.argv[5] if len(sys.argv) > 5 else "landscape"
+    render(pi_status.get_status(), weather_mod.fetch_weather(), W, H, B, O,
+           lark_cal.fetch_events()).save(out)
+    print("saved", out, "%dx%d %s" % (W, H, O))
