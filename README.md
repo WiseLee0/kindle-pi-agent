@@ -15,9 +15,11 @@
   </tr>
 </table>
 
-> 上图为两种布局的真实渲染效果（1648×1236 / 1236×1648，墨水屏灰度）。宠物有 8 种心情：
-> 😺开心 / 🎉庆祝 / 🙀专注 / 😵忙碌 / 😿担心 / 😴犯困 / 🌙深夜 / ☀️早晨，
-> 形象由 AI 生成（见「自定义宠物」）。
+> 上图为两种布局的真实渲染效果（1648×1236 / 1236×1648，墨水屏灰度）。
+
+宠物有 **8 种心情**，会根据 PI 任务状态和时间自动切换（形象由 AI 生成，见「自定义宠物」）：
+
+<img src="./server/moods.png" width="760" alt="8 种心情">
 
 ---
 
@@ -267,6 +269,8 @@ nohup /usr/bin/python3 server.py > /tmp/petsrv.log 2>&1 &
 | `sleepy.png` | 犯困 | 空闲 |
 | `night.png` | 深夜 | 空闲且 23点~5点 |
 | `morning.png` | 早晨 | 空闲且 5点~9点 |
+
+<img src="./server/moods.png" width="760" alt="8 种心情">
 
 - **AI 生成全套表情**：本机起好 hilo hub 网关后
   `python3 gen_pets.py base`（先确认长相）→ `python3 gen_pets.py all`。
